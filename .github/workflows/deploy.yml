@@ -1,0 +1,71 @@
+# Builds the static site and publishes it to GitHub Pages: on every push to main, once a day, and a few extra times
+# around NFL games, since the league's data is fetched here and not by visitors' browsers.
+# Needs two repository secrets, ESPN_S2 and ESPN_SWID (see README). If ESPN refuses them the run fails and the live site stays as it was.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 11 * * *" # daily, ~6am Central
+    - cron: "15 19,22 * 1,9-12 0" # Sunday, during the early and late games
+    - cron: "15 2,5 * 1,9-12 1,2,5" # after the Sunday, Monday and Thursday night games start and end (UTC is the next day)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - id: pages
+        uses: actions/configure-pages@v5
+      - run: npm run data
+        env:
+          ESPN_S2: ${{ secrets.ESPN_S2 }}
+          ESPN_SWID: ${{ secrets.ESPN_SWID }}
+          # If Sleeper's player list is down, reuse the copy the live site already serves
+          PLAYERS_FALLBACK_URL: ${{ steps.pages.outputs.base_url }}/players.json
+      - run: npm run build
+        env:
+          # "/<repo>" for a project site, "" for a custom domain or <user>.github.io repo
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: out
+
+  # GitHub switches off scheduled workflows after 60 days without a commit, which would stop the daily rebuild over
+  # the offseason . Re-enabling the workflow resets that clock.
+  keepalive:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/deploy.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
